@@ -32,3 +32,7 @@ Para que la app se abra al iniciar sesión hay un acceso directo en la carpeta d
 `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\Mi calendario.lnk`
 
 Es una copia del acceso directo que crea la app de Claude al instalarla (`Start Menu\Programs\Claude Apps\Mi calendario.lnk`), con la ventana configurada para abrirse minimizada.
+
+## Licencia
+
+MIT. Consulta el archivo [LICENSE](LICENSE).
