@@ -16,7 +16,7 @@ Calendario personal para apuntar lo que tengo en la semana y el mes. Es una pág
 ## Dónde se guardan los datos
 
 - Dentro de Claude: en la base de datos del artifact, en la parte privada de cada usuario (`data/users/<id>/cal/events`).
-- Abierto fuera de Claude (por ejemplo, el archivo en un navegador): en `localStorage` de ese navegador.
+- Abierto fuera de Claude (por ejemplo, el archivo en un navegador), sin sesión iniciada, o por alguien que no puede guardar en la base de datos del artifact (como un visitante de fuera por el enlace público): en `localStorage` de ese navegador. La app cambia sola a este modo si la base de datos rechaza el guardado.
 
 Este repositorio guarda solo el código, no los eventos.
 

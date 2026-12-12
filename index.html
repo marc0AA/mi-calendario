@@ -386,15 +386,30 @@ $('#tUndo').addEventListener('click',()=>{if(undo){put(undo[0],undo[1]);undo=nul
 const saveLocal=()=>ls('events',JSON.stringify([...ev]));
 async function put(id,o){
   ev.set(id,o);render();
-  if(mode==='db'){try{await col.doc(id).set(o)}catch(e){fail(e)}}else saveLocal();
+  if(mode==='db'){try{await col.doc(id).set(o)}catch(e){fail(e,()=>ev.set(id,o))}}else saveLocal();
   notify();
 }
 async function remove(id){
   ev.delete(id);render();
-  if(mode==='db'){try{await col.doc(id).delete()}catch(e){fail(e)}}else saveLocal();
+  if(mode==='db'){try{await col.doc(id).delete()}catch(e){fail(e,()=>ev.delete(id))}}else saveLocal();
   notify();
 }
-function fail(e){$('#st').textContent=e&&e.code==='quota_exceeded'?'No queda espacio: borra eventos antiguos.':'No se pudo guardar el último cambio. Revisa tu conexión.'}
+function fail(e,redo){
+  // the account may not save here (e.g. a visitor from outside via a public link): keep working in this browser
+  if(e&&(e.code==='invalid_argument'||e.code==='not_granted')){goLocal(true);if(redo){redo();saveLocal();render()}return}
+  $('#st').textContent=e&&e.code==='quota_exceeded'?'No queda espacio: borra eventos antiguos.':'No se pudo guardar el último cambio. Revisa tu conexión.';
+}
+let unsub=null;
+const loadLocal=()=>{try{return new Map(JSON.parse(ls('events')||'[]'))}catch(e){return new Map()}};
+function goLocal(merge){
+  if(unsub){try{unsub()}catch(e){}unsub=null}
+  const loc=loadLocal();
+  if(merge)for(const [k,v] of ev)loc.set(k,v);
+  ev=loc;mode='local';ready=true;
+  if(merge)saveLocal();
+  $('#st').textContent='Guardado solo en este navegador';
+  render();notify();
+}
 
 async function boot(){
   let d=null,u=null,uid=null;
@@ -405,21 +420,19 @@ async function boot(){
       if(u)uid=await u.id();
     }
   }catch(e){}
-  if(d&&uid){
+  let canW=null;
+  try{canW=u&&u.can?await u.can('data.write'):null}catch(e){}
+  if(d&&uid&&canW!==false){
     col=d.doc('data/users/'+uid+'/cal').collection('events');mode='db';
     $('#st').textContent='Conectando con tu cuenta…';
     const tm=setTimeout(()=>{$('#st').textContent='Aún no se alcanzan tus datos; puede que no estén al día.'},10000);
-    col.onSnapshot(s=>{
+    unsub=col.onSnapshot(s=>{
+      if(mode!=='db')return;
       ev=new Map(s.docs.map(x=>[x.id,{...x.data()}]));render();
       if(!s.metadata.fromCache){clearTimeout(tm);$('#st').textContent='Guardado en tu cuenta de Claude';ready=true;notify()}
-    },()=>{clearTimeout(tm);$('#st').textContent='No se pudo conectar con tus datos guardados.'});
-  }else{
-    mode='local';
-    try{ev=new Map(JSON.parse(ls('events')||'[]'))}catch(e){ev=new Map()}
-    $('#st').textContent='Guardado solo en este navegador';
-    ready=true;
-  }
-  render();notify();
+    },e=>{clearTimeout(tm);if(e&&e.code==='invalid_argument')goLocal(false);else $('#st').textContent='No se pudo conectar con tus datos guardados.'});
+    render();notify();
+  }else goLocal(false);
 }
 
 // events
