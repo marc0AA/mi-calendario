@@ -304,33 +304,35 @@ async function permsRun(){
 }
 const showWin=()=>{shownAt=Date.now();return dk.window.show().catch(()=>{})};
 // Windows only takes the window off the taskbar when the tray icon is up, and it
-// ignores hide() for a few seconds after the window appears or gets focus. A hide
-// in that gap may only minimize it, so hide again once it has gone, until it stays off.
-async function hideToTray(){
+// ignores hide() for a few seconds after the window appears or gets focus: a hide in
+// that gap only minimizes it, which the page can't tell apart from hidden. So keep
+// calling hide() for a while (harmless once it is off the taskbar), and stop only
+// when the person brings the window back.
+let hideRun=0;
+async function hideLoop(fromUser){
   if(!dk||!dk.window)return;
-  if(!trayOk){trayKey='';await setTray()}
-  const t0=Date.now();
-  for(const ms of [0,600,1500,3000]){
-    if(ms)await sleep(ms);
-    if(shownAt>t0)return;
+  const run=++hideRun,t0=Date.now(),end=t0+(fromUser?25000:45000);
+  let seenHidden=false;
+  while(Date.now()<end){
+    if(run!==hideRun||shownAt>t0)return;           // a newer hide, or opened from the tray
+    if(!fromUser&&touched)return;                    // they started using it before it went
+    if(seenHidden&&document.visibilityState==='visible')return; // they restored it themselves
+    if(!trayOk){trayKey='';await setTray()}
     try{await dk.window.hide()}catch(e){}
+    await sleep(1500);
+    if(document.visibilityState==='hidden')seenHidden=true;
   }
 }
+const hideToTray=()=>hideLoop(true);
 let ahDone=false,touched=false;
 // Clicks in the permissions box don't count as starting to use the app.
 ['pointerdown','keydown'].forEach(t=>addEventListener(t,e=>{if(!(e.target&&e.target.closest&&e.target.closest('#notif')))touched=true},{capture:true}));
 async function autoHide(){
   if(ahDone||!dk||!dk.window||tp!=='granted'||ls('autohide')==='0')return;
   ahDone=true;
-  let hits=0;
-  for(const ms of [800,2000,3500,5000,8000,12000]){
-    await sleep(ms);
-    if(touched||shownAt)return;
-    if(!trayOk){trayKey='';await setTray()}
-    try{await dk.window.hide()}catch(e){}
-    await sleep(400);
-    if(document.visibilityState==='hidden'&&++hits>=3)return;
-  }
+  await sleep(800);
+  if(touched||shownAt)return;
+  hideLoop(false);
 }
 document.addEventListener('change',e=>{
   if(e.target.id==='autoH')ls('autohide',e.target.checked?'1':'0');
