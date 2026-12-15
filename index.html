@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mi calendario</title>
 <meta name="claude:search" content="Calendario personal para apuntar planes, citas y tareas de la semana y del mes. Se cambia entre vista mensual y semanal, se añaden eventos con hora, categoría de color, notas y repetición semanal o mensual, y se buscan. Avisa cuando a un evento le quedan dos días y un día, también con notificaciones de escritorio y un icono en la bandeja en la app instalada. Panel lateral oscuro con la agenda del día y lo próximo, y cuadrícula de días en baldosas redondeadas con acento coral. También: agenda, planner, organizador semanal.">
-<script type="application/json" id="claude-artifacts-manifest">{"permissions": ["notifications", "menu-bar"]}</script>
+<script type="application/json" id="claude-artifacts-manifest">{"permissions": ["notifications", "menu-bar", "full-access"]}</script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
@@ -290,19 +290,61 @@ async function notifyRun(){
   ls('sent',JSON.stringify([...sent]));
 }
 let tp='unavailable',trayKey='',trayOk=false,shownAt=0;
+// Full access lets us hide the window the way Windows does it (ShowWindow SW_HIDE),
+// which takes it off the taskbar; desktop.window.hide() alone only minimizes it there.
+let fa='unavailable',hwnd=+(ls('hwnd')||0)||0;
+const WIN_CS=`using System;using System.Text;using System.Runtime.InteropServices;
+public static class CalWin{
+ delegate bool P(IntPtr h,IntPtr l);
+ [DllImport("user32.dll")] static extern bool EnumWindows(P f,IntPtr l);
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h,StringBuilder s,int n);
+ [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+ [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out uint p);
+ [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h,int c);
+ public static long Hide(string t){
+  long r=0;
+  EnumWindows((h,l)=>{
+   if(!IsWindowVisible(h))return true;
+   var s=new StringBuilder(512);GetWindowText(h,s,512);var w=s.ToString();
+   if(!w.StartsWith("Claude")||!w.EndsWith(t))return true;
+   uint pid;GetWindowThreadProcessId(h,out pid);
+   try{if(System.Diagnostics.Process.GetProcessById((int)pid).ProcessName.ToLower()!="claude")return true;}catch{return true;}
+   ShowWindow(h,0);r=h.ToInt64();return false;
+  },IntPtr.Zero);
+  return r;
+ }
+}`;
+function ps(script){
+  let b='';for(let i=0;i<script.length;i++){const c=script.charCodeAt(i);b+=String.fromCharCode(c&255,c>>8)}
+  return dk.childProcess.exec('powershell -NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand '+btoa(b),{timeout:20000});
+}
+async function winHide(){
+  if(fa!=='granted'||!dk||!dk.childProcess)return false;
+  try{
+    const r=await ps("$t='"+document.title.replace(/'/g,"''")+"'\nif(-not ('CalWin' -as [type])){Add-Type -TypeDefinition @'\n"+WIN_CS+"\n'@}\n[CalWin]::Hide($t)");
+    const m=/(\d+)\s*$/.exec(r.stdout||'');
+    if(m&&+m[1]>0){hwnd=+m[1];ls('hwnd',String(hwnd));return true}
+  }catch(e){}
+  return false;
+}
+async function winShow(){
+  if(!hwnd||fa!=='granted'||!dk||!dk.childProcess)return;
+  const h=hwnd;hwnd=0;ls('hwnd','');
+  try{await ps("Add-Type -Namespace W -Name U -MemberDefinition '[DllImport(\"user32.dll\")] public static extern bool ShowWindow(System.IntPtr h,int c);'\n[void][W.U]::ShowWindow([IntPtr]"+h+",9)")}catch(e){}
+}
 let pBusy=null,reqTried=false;
 function perms(){return pBusy||(pBusy=permsRun().finally(()=>{pBusy=null}))}
 async function permsRun(){
   if(!dk||!dk.permissions)return;
-  try{const s=await dk.permissions.state();np=s.notifications;tp=s['menu-bar']}catch(e){}
+  try{const s=await dk.permissions.state();np=s.notifications;tp=s['menu-bar'];fa=s['full-access']}catch(e){}
   // Ask on our own at startup, so they don't have to press the button every time.
-  if(!reqTried&&ls('autoperm')!=='0'&&[np,tp].includes('prompt')&&document.visibilityState==='visible'){
+  if(!reqTried&&ls('autoperm')!=='0'&&[np,tp,fa].includes('prompt')&&document.visibilityState==='visible'){
     reqTried=true;
-    try{const s=await dk.permissions.request(['notifications','menu-bar']);np=s.notifications;tp=s['menu-bar']}catch(e){reqTried=false}
+    try{const s=await dk.permissions.request(['notifications','menu-bar','full-access']);np=s.notifications;tp=s['menu-bar'];fa=s['full-access']}catch(e){reqTried=false}
   }
   notifUI();await setTray();autoHide();
 }
-const showWin=()=>{shownAt=Date.now();return dk.window.show().catch(()=>{})};
+const showWin=async()=>{shownAt=Date.now();await winShow();return dk.window.show().catch(()=>{})};
 // Windows only takes the window off the taskbar when the tray icon is up, and it
 // ignores hide() for a few seconds after the window appears or gets focus: a hide in
 // that gap only minimizes it, which the page can't tell apart from hidden. So keep
@@ -319,6 +361,7 @@ async function hideLoop(fromUser){
     if(seenHidden&&document.visibilityState==='visible')return; // they restored it themselves
     if(!trayOk){trayKey='';await setTray()}
     try{await dk.window.hide()}catch(e){}
+    if(await winHide())return;                       // off the taskbar for real
     await sleep(1500);
     if(document.visibilityState==='hidden')seenHidden=true;
   }
@@ -344,7 +387,8 @@ function notifUI(){
   if(!dk||!dk.notification){n.textContent='';return}
   const st=[np,tp];
   const ap='<label class="chk"><input type="checkbox" id="autoP"'+(ls('autoperm')!=='0'?' checked':'')+'> Pedir los permisos automáticamente al abrir</label>';
-  if(st.every(s=>s==='granted'))n.innerHTML='Avisos de Windows y bandeja activados. Oculta la app y seguirá avisándote 2 días y 1 día antes; vuelve a abrirla desde el icono de la bandeja.<label class="chk"><input type="checkbox" id="autoH"'+(ls('autohide')!=='0'?' checked':'')+'> Ocultar en la bandeja al abrirse</label>'+ap;
+  const fx=fa==='granted'?'':fa==='prompt'?'<button id="nFa">Quitarla también de la barra de tareas</button>':fa==='denied'?'<br>Sin acceso completo, al ocultarla solo se minimiza en la barra de tareas.<button id="nMg">Cambiar permisos</button>':'<br>Ahora mismo Claude no deja dar acceso completo aquí, así que al ocultarla solo se minimiza.';
+  if(st.every(s=>s==='granted'))n.innerHTML='Avisos de Windows y bandeja activados. Oculta la app y seguirá avisándote 2 días y 1 día antes; vuelve a abrirla desde el icono de la bandeja.<label class="chk"><input type="checkbox" id="autoH"'+(ls('autohide')!=='0'?' checked':'')+'> Ocultar en la bandeja al abrirse</label>'+fx+ap;
   else if(st.includes('prompt'))n.innerHTML='Recibe los avisos como notificaciones de Windows y deja la app en la bandeja del sistema.<button id="nOn">Activar avisos y bandeja</button>'+ap;
   else if(st.includes('denied'))n.innerHTML='Los avisos o la bandeja están desactivados.<button id="nMg">Cambiar permisos</button>'+ap;
   else n.textContent='Comprobando los permisos de avisos y bandeja…';
@@ -366,7 +410,8 @@ async function setTray(){
 }
 document.addEventListener('click',async e=>{
   if(!dk)return;
-  if(e.target.id==='nOn'){try{await dk.permissions.request(['notifications','menu-bar'])}catch(x){}ahDone=false;touched=false;await perms();notify()}
+  if(e.target.id==='nOn'){try{await dk.permissions.request(['notifications','menu-bar','full-access'])}catch(x){}ahDone=false;touched=false;await perms();notify()}
+  if(e.target.id==='nFa'){try{await dk.permissions.request(['full-access'])}catch(x){}await perms()}
   if(e.target.id==='nMg'){try{await dk.permissions.manage()}catch(x){}notify();perms()}
   if(e.target.id==='hide')hideToTray();
 });
